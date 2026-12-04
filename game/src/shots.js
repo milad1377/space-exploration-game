@@ -1,111 +1,126 @@
-// The screenshot scenes behind ?shot=start|play|discovery|end. Each one plays the
-// real rules forward from a fresh world, steered by the same autopilot the mouse
-// uses (fly to the nearest unscanned anomaly, scan it, refuel at the Anchorage
-// when the tank runs low), so every frame is what a real game looks like and the
-// same seed always gives the same frame.
-import { ANCHORAGE, SHIP, STEP } from './config.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WON } from './render.js';
+// Kestrel Reach — screenshot staging.
+// Puts the game into a chosen scene so the four screenshots each show a
+// real moment of play: the title, a mid-survey flight, the Signal scan,
+// and the mission-complete screen. These only ever run in the browser
+// while staging shots; they change nothing about how the game plays.
 
-const PLAY_SECONDS = 75;
-const LIMIT_SECONDS = 900;
+import { STATION, SIGNAL } from './config.js';
+import { dist } from './world.js';
 
-/** Steer one step toward the next unscanned anomaly, scanning when in range. */
-function pilotStep(world) {
-  const state = world.state;
-  if (state.outcome) return;
-  if (state.fuel <= 0) {
-    world.callTug();
-    return;
+export function stageScene(api, name) {
+  const game = api.game;
+  const sys = game.sys;
+  const ship = game.ship;
+
+  if (name === 'start') {
+    // Title screen over the drifting starfield.
+    game.phase = 'title';
+    game.elapsed = 12;
+    return true;
   }
-  if (state.scanTarget) return; // hold still while the scan runs
-  if (state.docked) {
-    // Wait for the tanks (and hull) to fill, then head out again: setting a
-    // course thrusts the ship clear of the dock on its own.
-    if (state.fuel < 92 || state.hull < 85) return;
-  } else if (state.fuel < 38 || (state.hull < 40 && state.credits > 40)) {
-    world.setNavTarget(ANCHORAGE.x, ANCHORAGE.y);
-    return;
-  }
-  const next = world.nearestUnscannedAnomaly(state.ship.x, state.ship.y, Infinity);
-  if (!next) return;
-  const d = Math.hypot(next.x - state.ship.x, next.y - state.ship.y);
-  if (d <= SHIP.scanRange * 0.8) world.tryScan();
-  else world.setNavTarget(next.x, next.y);
-}
 
-function runFor(world, seconds, controls, harmless = false) {
-  for (let i = 0; i < seconds / STEP; i += 1) {
-    const events = world.step(STEP, controls, harmless);
-    if (world.state.outcome) return events;
+  if (name === 'play') {
+    // Mid-survey: two worlds charted, three anomalies scanned, the ship
+    // burning toward Verdant with its second anomaly in sight.
+    game.phase = 'playing';
+    game.elapsed = 64;
+    const ember = sys.worlds[0];
+    const verdant = sys.worlds[1];
+    ember.surveyed = true;
+    verdant.surveyed = true;
+    game.surveyedCount = 2;
+    ember.anomalies[0].scanned = true;
+    ember.anomalies[1].scanned = true;
+    verdant.anomalies[0].scanned = true;
+    game.scannedCount = 3;
+    ship.x = verdant.x - 260;
+    ship.y = verdant.y + 180;
+    ship.vx = 190;
+    ship.vy = -60;
+    ship.angle = Math.atan2(-60, 190);
+    ship.fuel = 71;
+    ship.hull = 88;
+    ship.credits = 40 + 3 * 25;
+    ship.thrusting = true;
+    ship.autoTarget = { kind: 'anomaly', world: verdant, anomaly: verdant.anomalies[1] };
+    game.autoTarget = ship.autoTarget;
+    game.log.push(
+      { text: 'Surveyed Ember (Lava world) — 1/6 worlds.', hot: true, t: 20 },
+      { text: 'Scanned Magma Falls (+25 cr). 1/12 anomalies.', hot: true, t: 31 },
+      { text: 'Scanned Ashen Spire (+25 cr). 2/12 anomalies.', hot: true, t: 44 },
+      { text: 'Surveyed Verdant (Ocean world) — 2/6 worlds.', hot: true, t: 58 },
+      { text: 'Scanned Tide Gardens (+25 cr). 3/12 anomalies.', hot: true, t: 63 },
+    );
+    return true;
   }
-  return 0;
-}
 
-function runPiloted(world, seconds, stopWhen) {
-  const controls = { turn: 0, thrust: false, brake: false, scan: false };
-  for (let i = 0; i < seconds / STEP; i += 1) {
-    pilotStep(world);
-    const target = world.state.scanTarget;
-    controls.scan = !target && world.nearestUnscannedAnomaly(world.state.ship.x, world.state.ship.y, SHIP.scanRange) !== null;
-    world.step(STEP, controls, false);
-    if (world.state.outcome) break;
-    if (stopWhen && stopWhen()) break;
-  }
-}
-
-/**
- * Set `world` to the named scene and return the screen to draw over it and the
- * best mission time to show. Retries a lost run once: a screenshot scene should
- * show the game, not a wreck.
- */
-export function stageShot(name, world) {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    world.reset();
-    if (name === 'start' || (name !== 'play' && name !== 'discovery' && name !== 'end')) {
-      // Title backdrop: fly toward Goliath, the banded giant, so the panel sits
-      // over a living system instead of empty space.
-      const goliath = world.state.worlds.find((w) => w.def.id === 'goliath');
-      world.setNavTarget(goliath.x, goliath.y);
-      runFor(world, 6, { turn: 0, thrust: false, brake: false, scan: false }, true);
-      return { screen: SCREEN_TITLE, best: 0 };
+  if (name === 'discovery') {
+    // The Signal revealed and being scanned at the edge of the Reach.
+    game.phase = 'playing';
+    game.elapsed = 148;
+    for (const w of sys.worlds) {
+      w.surveyed = true;
+      for (const a of w.anomalies) a.scanned = true;
     }
-    if (name === 'play') {
-      runPiloted(world, PLAY_SECONDS);
-      const over = world.state.outcome === 'lost';
-      if (!over) return { screen: SCREEN_PLAY, best: 0 };
-      continue;
-    }
-    if (name === 'discovery') {
-      // Fly the whole survey, stopping the moment the Signal is revealed, then
-      // close on it and catch the scan halfway: the discovery moment itself.
-      runPiloted(world, LIMIT_SECONDS, () => world.state.signalRevealed);
-      if (world.state.outcome === 'lost') continue;
-      if (!world.state.signalRevealed) return { screen: SCREEN_PLAY, best: 0 };
-      const controls = { turn: 0, thrust: false, brake: false, scan: false };
-      for (let i = 0; i < 300 / STEP; i += 1) {
-        const s = world.state;
-        if (s.outcome) break;
-        if (s.fuel <= 0) world.callTug();
-        else if (s.docked) {
-          if (s.fuel >= 92 && s.hull >= 85) world.setNavTarget(world.SIGNAL.x, world.SIGNAL.y);
-        } else if (s.fuel < 38 || (s.hull < 40 && s.credits > 40)) {
-          world.setNavTarget(ANCHORAGE.x, ANCHORAGE.y);
-        } else if (!s.scanTarget) {
-          const d = Math.hypot(world.SIGNAL.x - s.ship.x, world.SIGNAL.y - s.ship.y);
-          if (d > 110) world.setNavTarget(world.SIGNAL.x, world.SIGNAL.y);
-          else world.tryScan();
-        }
-        world.step(STEP, controls, false);
-        if (world.state.scanTarget && world.state.scanProgress > 0.45) break;
-      }
-      if (world.state.outcome === 'lost') continue;
-      return { screen: SCREEN_PLAY, best: 0 };
-    }
-    // end: fly the whole mission, including the Signal, to the victory screen.
-    runPiloted(world, LIMIT_SECONDS);
-    if (world.state.outcome === 'won') return { screen: SCREEN_WON, best: world.state.elapsed };
-    if (world.state.outcome === 'lost') continue;
-    return { screen: SCREEN_OVER, best: 0 };
+    game.surveyedCount = 6;
+    game.scannedCount = 12;
+    sys.signal.revealed = true;
+    const sx = sys.signal.x;
+    const sy = sys.signal.y;
+    ship.x = sx - 90;
+    ship.y = sy + 40;
+    ship.vx = 0;
+    ship.vy = 0;
+    ship.angle = Math.atan2(sy - ship.y, sx - ship.x);
+    ship.fuel = 54;
+    ship.hull = 96;
+    ship.credits = 40 + 12 * 25;
+    ship.scanning = true;
+    ship.scanTarget = { x: sx, y: sy, signal: true };
+    ship.scanProgress = 0.55;
+    ship.scanTime = 2.0;
+    ship.thrusting = false;
+    game.log.push(
+      { text: 'Scanned Ore Field (+25 cr). 12/12 anomalies.', hot: true, t: 131 },
+      { text: 'Something is out there — THE SIGNAL has revealed itself!', hot: true, t: 132 },
+      { text: 'Burning for the edge of the Reach…', hot: false, t: 140 },
+    );
+    return true;
   }
-  return { screen: SCREEN_OVER, best: 0 };
+
+  if (name === 'end') {
+    // Mission complete: every world charted, every anomaly scanned.
+    game.phase = 'won';
+    game.elapsed = 166;
+    for (const w of sys.worlds) {
+      w.surveyed = true;
+      for (const a of w.anomalies) a.scanned = true;
+    }
+    game.surveyedCount = 6;
+    game.scannedCount = 12;
+    sys.signal.revealed = true;
+    sys.signal.scanned = true;
+    ship.x = sys.signal.x - 160;
+    ship.y = sys.signal.y + 90;
+    ship.vx = 0;
+    ship.vy = 0;
+    ship.angle = -0.6;
+    ship.fuel = 47;
+    ship.hull = 96;
+    ship.credits = 40 + 12 * 25 + 100;
+    game.winStats = { time: '02:46', hull: 96, fuel: 47, credits: 440 };
+    game.log.push(
+      { text: 'THE SIGNAL SCANNED — the Reach is mapped!', hot: true, t: 166 },
+    );
+    return true;
+  }
+
+  return false;
 }
+
+// Distance helper kept local so staging never reaches into the sim.
+export function sceneDistance(ax, ay, bx, by) {
+  return dist(ax, ay, bx, by);
+}
+
+export { STATION, SIGNAL };

@@ -1,123 +1,98 @@
-// Keyboard and pointer input. Held keys give thrust, turning and braking; one-shot
-// presses (start, pause, chart, scan, tug, mute, restart) are queued as bit flags
-// and taken once by the loop, so a press between two frames is never lost and
-// never counted twice. Pointer clicks are queued with their screen position: a
-// click on empty space sets a nav target, a click on a world in scan range scans.
+// Kestrel Reach — input.
+// Keyboard steering, mouse click-to-fly, and the single-key commands.
+// The module keeps no game state of its own: it records what the player
+// is doing right now and the game reads it each frame.
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-export const ACTION_CHART = 4;
-export const ACTION_SCAN = 8;
-export const ACTION_TUG = 16;
-export const ACTION_MUTE = 32;
-export const ACTION_RESTART = 64;
-
-const THRUST = new Set(['KeyW', 'ArrowUp']);
-const BRAKE = new Set(['KeyS', 'ArrowDown']);
-const TURN_LEFT = new Set(['KeyA', 'ArrowLeft']);
-const TURN_RIGHT = new Set(['KeyD', 'ArrowRight']);
-const CONFIRM = new Set(['Space', 'Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
-const CHART = new Set(['KeyM', 'KeyC']);
-const SCAN = new Set(['KeyE']);
-const TUG = new Set(['KeyB']);
-const MUTE = new Set(['KeyX']);
-const RESTART = new Set(['KeyR']);
-
-export function createInput(target) {
-  let thrust = false;
-  let brake = false;
-  let turnLeft = false;
-  let turnRight = false;
-  let actions = 0;
-  const clicks = [];
-  let pointerX = 0;
-  let pointerY = 0;
-  let pointerIn = false;
-
-  function releaseAll() {
-    thrust = false;
-    brake = false;
-    turnLeft = false;
-    turnRight = false;
-  }
-
-  function press(code, repeat) {
-    if (THRUST.has(code)) thrust = true;
-    else if (BRAKE.has(code)) brake = true;
-    else if (TURN_LEFT.has(code)) turnLeft = true;
-    else if (TURN_RIGHT.has(code)) turnRight = true;
-    else if (repeat) return;
-    else if (CONFIRM.has(code)) actions |= ACTION_CONFIRM;
-    else if (PAUSE.has(code)) actions |= ACTION_PAUSE;
-    else if (CHART.has(code)) actions |= ACTION_CHART;
-    else if (SCAN.has(code)) actions |= ACTION_SCAN;
-    else if (TUG.has(code)) actions |= ACTION_TUG;
-    else if (MUTE.has(code)) actions |= ACTION_MUTE;
-    else if (RESTART.has(code)) actions |= ACTION_RESTART;
-    else return;
-  }
-
-  function isGameKey(code) {
-    return THRUST.has(code) || BRAKE.has(code) || TURN_LEFT.has(code) || TURN_RIGHT.has(code)
-      || CONFIRM.has(code) || PAUSE.has(code) || CHART.has(code) || SCAN.has(code)
-      || TUG.has(code) || MUTE.has(code) || RESTART.has(code);
-  }
-
-  window.addEventListener('keydown', (event) => {
-    if (!isGameKey(event.code)) return;
-    press(event.code, event.repeat);
-    // Space scrolls the page and arrows move it: never let the game keys do that.
-    event.preventDefault();
-  });
-  window.addEventListener('keyup', (event) => {
-    if (THRUST.has(event.code)) thrust = false;
-    else if (BRAKE.has(event.code)) brake = false;
-    else if (TURN_LEFT.has(event.code)) turnLeft = false;
-    else if (TURN_RIGHT.has(event.code)) turnRight = false;
-  });
-  // A key released while the tab is hidden never sends keyup: let go of everything.
-  window.addEventListener('blur', releaseAll);
-
-  function recordPointer(event) {
-    const rect = target.getBoundingClientRect();
-    pointerX = event.clientX - rect.left;
-    pointerY = event.clientY - rect.top;
-    pointerIn = true;
-  }
-  target.addEventListener('pointermove', recordPointer);
-  target.addEventListener('pointerleave', () => {
-    pointerIn = false;
-  });
-  target.addEventListener('pointerdown', (event) => {
-    recordPointer(event);
-    clicks.push({ x: pointerX, y: pointerY, button: event.button });
-    actions |= ACTION_CONFIRM;
-  });
-
-  return {
-    /** -1, 0 or 1: which way the ship is turning this frame. */
-    turn() {
-      return (turnRight ? 1 : 0) - (turnLeft ? 1 : 0);
-    },
-    thrusting() {
-      return thrust;
-    },
-    braking() {
-      return brake;
-    },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
-    /** Clicks since the last call, in CSS pixels relative to the canvas. */
-    takeClicks() {
-      return clicks.splice(0, clicks.length);
-    },
-    pointer() {
-      return { x: pointerX, y: pointerY, inside: pointerIn };
-    },
+export function createInput(canvas) {
+  const keys = new Set();
+  const input = {
+    keys,
+    // Mouse position in canvas pixels, and the last click (canvas pixels).
+    mouseX: 0,
+    mouseY: 0,
+    clickX: null,
+    clickY: null,
+    clicked: false,
+    // True on the frame a key was pressed (edge), cleared by the game.
+    pressed: new Set(),
   };
+
+  function keyName(e) {
+    // Normalize to lower case letters; arrows keep their names.
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    return k;
+  }
+
+  function onKeyDown(e) {
+    const k = keyName(e);
+    // Keep the page from scrolling on arrows and space.
+    if (k === ' ' || k.startsWith('Arrow')) e.preventDefault();
+    if (!e.repeat) {
+      keys.add(k);
+      input.pressed.add(k);
+    }
+  }
+
+  function onKeyUp(e) {
+    keys.delete(keyName(e));
+  }
+
+  function onMouseMove(e) {
+    const r = canvas.getBoundingClientRect();
+    input.mouseX = e.clientX - r.left;
+    input.mouseY = e.clientY - r.top;
+  }
+
+  function onClick(e) {
+    const r = canvas.getBoundingClientRect();
+    input.clickX = e.clientX - r.left;
+    input.clickY = e.clientY - r.top;
+    input.clicked = true;
+  }
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  canvas.addEventListener('mousemove', onMouseMove);
+  canvas.addEventListener('click', onClick);
+
+  input.destroy = () => {
+    window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('keyup', onKeyUp);
+    canvas.removeEventListener('mousemove', onMouseMove);
+    canvas.removeEventListener('click', onClick);
+  };
+
+  // Thrust intent: -1..1 on each axis from WASD / arrows.
+  input.thrustVector = () => {
+    let x = 0;
+    let y = 0;
+    if (keys.has('a') || keys.has('ArrowLeft')) x -= 1;
+    if (keys.has('d') || keys.has('ArrowRight')) x += 1;
+    if (keys.has('w') || keys.has('ArrowUp')) y -= 1;
+    if (keys.has('s') || keys.has('ArrowDown')) y += 1;
+    if (x !== 0 && y !== 0) {
+      const inv = 1 / Math.sqrt(2);
+      x *= inv;
+      y *= inv;
+    }
+    return { x, y };
+  };
+
+  input.hasThrust = () => {
+    const v = input.thrustVector();
+    return v.x !== 0 || v.y !== 0;
+  };
+
+  // True if the key was pressed since the last clear.
+  input.wasPressed = (k) => input.pressed.has(k);
+
+  // The game calls this at the end of each frame.
+  input.endFrame = () => {
+    input.pressed.clear();
+    input.clicked = false;
+    input.clickX = null;
+    input.clickY = null;
+  };
+
+  return input;
 }
